@@ -5,14 +5,14 @@ export PATH
 #==============================================================================================#
 #	System Required: CentOS 6+/Debian 6+/Ubuntu 14.04+                                     #
 #	Description: Install the ShadowsocksR mudbjson server                                  #
-#	Version: 1.1.0                                                                        #
+#	Version: 1.2.0                                                                        #
 #	youtube:https://www.youtube.com/c/ComeBey                                              #
 #       Twitter:https://twitter.com/WangTao_Im                                                 #
 #       blog:https://www.rootfw.com                                                            #
 #	                                                                                       #
 #==============================================================================================#
 
-sh_ver="1.1.0"
+sh_ver="1.2.0"
 filepath=$(cd "$(dirname "$0")"; pwd)
 file=$(echo -e "${filepath}"|awk -F "$0" '{print $1}')
 ssr_folder="/usr/local/shadowsocksr"
@@ -1585,49 +1585,100 @@ Uninstall_LotServer(){
 		echo && echo "LotServer 卸载完成(本地) !" && echo
 	fi
 }
-# BBR
+# BBR 加速(原生集成 v1.2.0)
+bbr_kernel_version(){
+	uname -r | cut -d- -f1
+}
+bbr_kernel_ok(){
+	local ver major minor
+	ver=$(bbr_kernel_version); major=${ver%%.*}; minor=$(echo "${ver}" | cut -d. -f2)
+	[[ "${major}" =~ ^[0-9]+$ ]] && [[ "${minor}" =~ ^[0-9]+$ ]] || return 1
+	[[ ${major} -gt 4 ]] && return 0
+	[[ ${major} -eq 4 && ${minor} -ge 9 ]] && return 0
+	return 1
+}
+bbr_available(){
+	sysctl -n net.ipv4.tcp_available_congestion_control 2>/dev/null | grep -qw bbr && return 0
+	modprobe tcp_bbr 2>/dev/null
+	sysctl -n net.ipv4.tcp_available_congestion_control 2>/dev/null | grep -qw bbr
+}
+bbr_current(){
+	sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null
+}
+bbr_status_text(){
+	if [[ "$(bbr_current)" == "bbr" ]]; then
+		echo -e " BBR加速: ${Green_font_prefix}已开启${Font_color_suffix} (内核 $(bbr_kernel_version))"
+	elif bbr_kernel_ok && bbr_available; then
+		echo -e " BBR加速: ${Red_font_prefix}未开启${Font_color_suffix} (内核 $(bbr_kernel_version) 支持，可在菜单16开启)"
+	else
+		echo -e " BBR加速: ${Red_font_prefix}未开启${Font_color_suffix} (内核 $(bbr_kernel_version) 不支持，需升级内核)"
+	fi
+}
+Enable_BBR(){
+	echo && echo -e "${Info} 检查 BBR 支持情况..."
+	echo -e " 当前内核: $(bbr_kernel_version)  当前拥塞控制: $(bbr_current)"
+	if bbr_kernel_ok && bbr_available; then
+		# 幂等写入 sysctl.conf:先删旧行再追加，避免重复
+		sed -i '/^net\.core\.default_qdisc[[:space:]]*=/d' /etc/sysctl.conf
+		sed -i '/^net\.ipv4\.tcp_congestion_control[[:space:]]*=/d' /etc/sysctl.conf
+		echo "net.core.default_qdisc=fq" >> /etc/sysctl.conf
+		echo "net.ipv4.tcp_congestion_control=bbr" >> /etc/sysctl.conf
+		sysctl -p >/dev/null 2>&1
+		if [[ "$(bbr_current)" == "bbr" ]]; then
+			echo -e "${Info} BBR 已开启并写入 /etc/sysctl.conf，重启后自动生效。"
+			lsmod | grep -q tcp_bbr && echo -e "${Info} tcp_bbr 模块已加载。"
+		else
+			echo -e "${Error} BBR 开启失败，当前拥塞控制: $(bbr_current)，请检查内核模块。"
+			exit 1
+		fi
+	else
+		echo -e "${Error} 当前内核 $(bbr_kernel_version) 不支持 BBR(需 4.9 以上，CentOS 7 默认内核不支持)。"
+		echo -e "${Tip} 可选:通过第三方 tcp.sh 脚本升级内核后开启 BBR。"
+		echo -e "${Tip} 风险:更换内核存在重启无法开机风险，执行前请先在云控制台做快照！"
+		echo && echo "确定要下载并运行 tcp.sh 升级内核吗？[y/N]"
+		read -e -p "(默认: n):" bbr_kernel_yn
+		if [[ ${bbr_kernel_yn} == [Yy] ]]; then
+			if download_file "https://raw.githubusercontent.com/chiakge/Linux-NetSpeed/master/tcp.sh" "tcp.sh"; then
+				chmod +x tcp.sh
+				echo -e "${Info} 即将运行 tcp.sh，请在菜单中选择安装 BBR；脚本提示重启时请自行确认，本脚本不会自动重启。"
+				bash tcp.sh
+			else
+				echo -e "${Error} tcp.sh 下载失败 !" && exit 1
+			fi
+		else
+			echo && echo "已取消，未做任何更改。" && echo
+		fi
+	fi
+}
+Disable_BBR(){
+	sed -i '/^net\.core\.default_qdisc[[:space:]]*=/d' /etc/sysctl.conf
+	sed -i '/^net\.ipv4\.tcp_congestion_control[[:space:]]*=/d' /etc/sysctl.conf
+	sysctl -w net.ipv4.tcp_congestion_control=cubic >/dev/null 2>&1
+	echo -e "${Info} BBR 已停用，拥塞控制恢复为 $(bbr_current)，sysctl.conf 相关行已移除。"
+}
+Status_BBR(){
+	echo && bbr_status_text
+	echo -e " 可用拥塞控制: $(sysctl -n net.ipv4.tcp_available_congestion_control 2>/dev/null)"
+	echo -e " 当前队列规则: $(sysctl -n net.core.default_qdisc 2>/dev/null)"
+}
 Configure_BBR(){
-	echo && echo -e "  你要做什么？
+	echo && echo -e "  BBR 加速，你要做什么？
 	
- ${Green_font_prefix}1.${Font_color_suffix} 安装 BBR
-————————
- ${Green_font_prefix}2.${Font_color_suffix} 启动 BBR
- ${Green_font_prefix}3.${Font_color_suffix} 停止 BBR
- ${Green_font_prefix}4.${Font_color_suffix} 查看 BBR 状态" && echo
-echo -e "${Green_font_prefix} [安装前 请注意] ${Font_color_suffix}
-1. 安装开启BBR，需要更换内核，存在更换失败等风险(重启后无法开机)
-2. 本脚本仅支持 Debian / Ubuntu 系统更换内核，OpenVZ和Docker 不支持更换内核
-3. Debian 更换内核过程中会提示 [ 是否终止卸载内核 ] ，请选择 ${Green_font_prefix} NO ${Font_color_suffix}" && echo
+ ${Green_font_prefix}1.${Font_color_suffix} 开启 BBR
+ ${Green_font_prefix}2.${Font_color_suffix} 查看 BBR 状态
+ ${Green_font_prefix}3.${Font_color_suffix} 停用 BBR" && echo
+	bbr_status_text; echo
 	read -e -p "(默认: 取消):" bbr_num
 	[[ -z "${bbr_num}" ]] && echo "已取消..." && exit 1
 	if [[ ${bbr_num} == "1" ]]; then
-		Install_BBR
+		Enable_BBR
 	elif [[ ${bbr_num} == "2" ]]; then
-		Start_BBR
-	elif [[ ${bbr_num} == "3" ]]; then
-		Stop_BBR
-	elif [[ ${bbr_num} == "4" ]]; then
 		Status_BBR
+	elif [[ ${bbr_num} == "3" ]]; then
+		Disable_BBR
 	else
-		echo -e "${Error} 请输入正确的数字(1-4)" && exit 1
+		echo -e "${Error} 请输入正确的数字(1-3)" && exit 1
 	fi
-}
-Install_BBR(){
-	[[ ${release} = "centos" ]] && echo -e "${Error} 本脚本不支持 CentOS系统安装 BBR !" && exit 1
-	BBR_installation_status
-	bash "${BBR_file}"
-}
-Start_BBR(){
-	BBR_installation_status
-	bash "${BBR_file}" start
-}
-Stop_BBR(){
-	BBR_installation_status
-	bash "${BBR_file}" stop
-}
-Status_BBR(){
-	BBR_installation_status
-	bash "${BBR_file}" status
 }
 # 其他功能
 Other_functions(){
@@ -1798,6 +1849,7 @@ menu_status(){
 	else
 		echo -e " 当前状态: ${Red_font_prefix}未安装${Font_color_suffix}"
 	fi
+	bbr_status_text
 }
 check_sys
 [[ ${release} != "debian" ]] && [[ ${release} != "ubuntu" ]] && [[ ${release} != "centos" ]] && echo -e "${Error} 本脚本不支持当前系统 ${release} !" && exit 1
@@ -1832,9 +1884,10 @@ echo -e "
 ————————————
   ${Green_font_prefix}14.${Font_color_suffix} 其他功能
   ${Green_font_prefix}15.${Font_color_suffix} 升级脚本
+  ${Green_font_prefix}16.${Font_color_suffix} BBR 加速
  "
 	menu_status
-	echo && read -e -p "请输入数字 [1-15]：" num
+	echo && read -e -p "请输入数字 [1-16]：" num
 case "$num" in
 	1)
 	Install_SSR
@@ -1881,8 +1934,11 @@ case "$num" in
 	15)
 	Update_Shell
 	;;
+	16)
+	Configure_BBR
+	;;
 	*)
-	echo -e "${Error} 请输入正确的数字 [1-15]"
+	echo -e "${Error} 请输入正确的数字 [1-16]"
 	;;
 esac
 fi
