@@ -5,14 +5,14 @@ export PATH
 #==============================================================================================#
 #	System Required: CentOS 6+/Debian 6+/Ubuntu 14.04+                                     #
 #	Description: Install the ShadowsocksR mudbjson server                                  #
-#	Version: 1.0.26                                                                        #
+#	Version: 1.1.0                                                                        #
 #	youtube:https://www.youtube.com/c/ComeBey                                              #
 #       Twitter:https://twitter.com/WangTao_Im                                                 #
 #       blog:https://www.rootfw.com                                                            #
 #	                                                                                       #
 #==============================================================================================#
 
-sh_ver="1.0.26"
+sh_ver="1.0.27-opt"
 filepath=$(cd "$(dirname "$0")"; pwd)
 file=$(echo -e "${filepath}"|awk -F "$0" '{print $1}')
 ssr_folder="/usr/local/shadowsocksr"
@@ -22,7 +22,7 @@ config_user_api_file="${ssr_folder}/userapiconfig.py"
 config_user_mudb_file="${ssr_folder}/mudb.json"
 ssr_log_file="${ssr_folder}/ssserver.log"
 Libsodiumr_file="/usr/local/lib/libsodium.so"
-Libsodiumr_ver_backup="1.0.15"
+Libsodiumr_ver_backup="1.0.18"
 Server_Speeder_file="/serverspeeder/bin/serverSpeeder.sh"
 LotServer_file="/appex/bin/serverSpeeder.sh"
 BBR_file="${file}/bbr.sh"
@@ -33,6 +33,15 @@ Info="${Green_font_prefix}[信息]${Font_color_suffix}"
 Error="${Red_font_prefix}[错误]${Font_color_suffix}"
 Tip="${Green_font_prefix}[注意]${Font_color_suffix}"
 Separator_1="——————————————————————————————"
+script_name=$(basename "$0")
+# --- optimized helpers ---
+is_number(){ [[ "$1" =~ ^[0-9]+$ ]]; }
+valid_port(){ is_number "$1" && [[ "$1" -ge 1 && "$1" -le 65535 ]]; }
+random_password(){ if command -v openssl >/dev/null 2>&1; then openssl rand -base64 18 | tr -d '/+=' | cut -c1-16; else head -c 48 /dev/urandom | base64 | tr -d '/+=' | cut -c1-16; fi; }
+random_port(){ echo $(( (RANDOM % 50000) + 10000 )); }
+download_file(){ # url dest -- HTTPS with cert verification, retries
+	wget --https-only -t 3 -T 30 -O "$2" "$1"
+}
 
 check_root(){
 	[[ $EUID != 0 ]] && echo -e "${Error} 当前账号非ROOT(或没有ROOT权限)，无法继续操作，请使用${Green_background_prefix} sudo su ${Font_color_suffix}来获取临时ROOT权限（执行后会提示输入当前账号的密码）。" && exit 1
@@ -74,7 +83,7 @@ BBR_installation_status(){
 	if [[ ! -e ${BBR_file} ]]; then
 		echo -e "${Error} 没有发现 BBR脚本，开始下载..."
 		cd "${file}"
-		if ! wget -N --no-check-certificate https://raw.githubusercontent.com/ToyoDAdoubi/doubi/master/bbr.sh; then
+		if ! download_file https://raw.githubusercontent.com/ToyoDAdoubi/doubi/master/bbr.sh bbr.sh; then
 			echo -e "${Error} BBR 脚本下载失败 !" && exit 1
 		else
 			echo -e "${Info} BBR 脚本下载完成 !"
@@ -84,25 +93,31 @@ BBR_installation_status(){
 }
 # 设置 防火墙规则
 Add_iptables(){
-	if [[ ! -z "${ssr_port}" ]]; then
-		iptables -I INPUT -m state --state NEW -m tcp -p tcp --dport ${ssr_port} -j ACCEPT
-		iptables -I INPUT -m state --state NEW -m udp -p udp --dport ${ssr_port} -j ACCEPT
-		ip6tables -I INPUT -m state --state NEW -m tcp -p tcp --dport ${ssr_port} -j ACCEPT
-		ip6tables -I INPUT -m state --state NEW -m udp -p udp --dport ${ssr_port} -j ACCEPT
+	if valid_port "${ssr_port}"; then
+		for proto in tcp udp; do
+			iptables -C INPUT -m state --state NEW -m ${proto} -p ${proto} --dport ${ssr_port} -j ACCEPT 2>/dev/null || iptables -I INPUT -m state --state NEW -m ${proto} -p ${proto} --dport ${ssr_port} -j ACCEPT
+			ip6tables -C INPUT -m state --state NEW -m ${proto} -p ${proto} --dport ${ssr_port} -j ACCEPT 2>/dev/null || ip6tables -I INPUT -m state --state NEW -m ${proto} -p ${proto} --dport ${ssr_port} -j ACCEPT 2>/dev/null || true
+		done
+		if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
+			firewall-cmd --permanent --add-port=${ssr_port}/tcp >/dev/null 2>&1; firewall-cmd --permanent --add-port=${ssr_port}/udp >/dev/null 2>&1; firewall-cmd --reload >/dev/null 2>&1
+		fi
 	fi
 }
 Del_iptables(){
-	if [[ ! -z "${port}" ]]; then
-		iptables -D INPUT -m state --state NEW -m tcp -p tcp --dport ${port} -j ACCEPT
-		iptables -D INPUT -m state --state NEW -m udp -p udp --dport ${port} -j ACCEPT
-		ip6tables -D INPUT -m state --state NEW -m tcp -p tcp --dport ${port} -j ACCEPT
-		ip6tables -D INPUT -m state --state NEW -m udp -p udp --dport ${port} -j ACCEPT
+	if valid_port "${port}"; then
+		for proto in tcp udp; do
+			while iptables -C INPUT -m state --state NEW -m ${proto} -p ${proto} --dport ${port} -j ACCEPT 2>/dev/null; do iptables -D INPUT -m state --state NEW -m ${proto} -p ${proto} --dport ${port} -j ACCEPT; done
+			while ip6tables -C INPUT -m state --state NEW -m ${proto} -p ${proto} --dport ${port} -j ACCEPT 2>/dev/null; do ip6tables -D INPUT -m state --state NEW -m ${proto} -p ${proto} --dport ${port} -j ACCEPT 2>/dev/null || break; done
+		done
+		if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
+			firewall-cmd --permanent --remove-port=${port}/tcp >/dev/null 2>&1; firewall-cmd --permanent --remove-port=${port}/udp >/dev/null 2>&1; firewall-cmd --reload >/dev/null 2>&1
+		fi
 	fi
 }
 Save_iptables(){
 	if [[ ${release} == "centos" ]]; then
-		service iptables save
-		service ip6tables save
+		service iptables save 2>/dev/null || iptables-save > /etc/sysconfig/iptables 2>/dev/null || true
+		service ip6tables save 2>/dev/null || ip6tables-save > /etc/sysconfig/ip6tables 2>/dev/null || true
 	else
 		iptables-save > /etc/iptables.up.rules
 		ip6tables-save > /etc/ip6tables.up.rules
@@ -110,10 +125,10 @@ Save_iptables(){
 }
 Set_iptables(){
 	if [[ ${release} == "centos" ]]; then
-		service iptables save
-		service ip6tables save
-		chkconfig --level 2345 iptables on
-		chkconfig --level 2345 ip6tables on
+		service iptables save 2>/dev/null || iptables-save > /etc/sysconfig/iptables 2>/dev/null || true
+		service ip6tables save 2>/dev/null || ip6tables-save > /etc/sysconfig/ip6tables 2>/dev/null || true
+		chkconfig --level 2345 iptables on 2>/dev/null || true
+		chkconfig --level 2345 ip6tables on 2>/dev/null || true
 	else
 		iptables-save > /etc/iptables.up.rules
 		ip6tables-save > /etc/ip6tables.up.rules
@@ -123,16 +138,13 @@ Set_iptables(){
 }
 # 读取 配置信息
 Get_IP(){
-	ip=$(wget -qO- -t1 -T2 ipinfo.io/ip)
-	if [[ -z "${ip}" ]]; then
-		ip=$(wget -qO- -t1 -T2 api.ip.sb/ip)
-		if [[ -z "${ip}" ]]; then
-			ip=$(wget -qO- -t1 -T2 members.3322.org/dyndns/getip)
-			if [[ -z "${ip}" ]]; then
-				ip="VPS_IP"
-			fi
-		fi
-	fi
+	ip=""
+	for url in "https://api.ipify.org" "https://api.ip.sb/ip" "https://ipinfo.io/ip"; do
+		ip=$(wget -qO- -t1 -T3 "${url}" 2>/dev/null | tr -d ' \r\n')
+		[[ "${ip}" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] && break
+		ip=""
+	done
+	[[ -z "${ip}" ]] && ip="VPS_IP"
 }
 Get_User_info(){
 	Get_user_port=$1
@@ -283,7 +295,7 @@ urlsafe_base64(){
 ss_link_qr(){
 	SSbase64=$(urlsafe_base64 "${method}:${password}@${ip}:${port}")
 	SSurl="ss://${SSbase64}"
-	SSQRcode="http://doub.pw/qr/qr.php?text=${SSurl}"
+	SSQRcode="" # 已移除第三方二维码链接(会泄露账号信息),请用本地工具生成二维码
 	ss_link=" SS    链接 : ${Green_font_prefix}${SSurl}${Font_color_suffix} \n SS  二维码 : ${Green_font_prefix}${SSQRcode}${Font_color_suffix}"
 }
 ssr_link_qr(){
@@ -292,7 +304,7 @@ ssr_link_qr(){
 	SSRPWDbase64=$(urlsafe_base64 "${password}")
 	SSRbase64=$(urlsafe_base64 "${ip}:${port}:${SSRprotocol}:${method}:${SSRobfs}:${SSRPWDbase64}")
 	SSRurl="ssr://${SSRbase64}"
-	SSRQRcode="http://doub.pw/qr/qr.php?text=${SSRurl}"
+	SSRQRcode=""
 	ssr_link=" SSR   链接 : ${Red_font_prefix}${SSRurl}${Font_color_suffix} \n SSR 二维码 : ${Red_font_prefix}${SSRQRcode}${Font_color_suffix} \n "
 }
 ss_ssr_determine(){
@@ -368,26 +380,28 @@ View_User_info(){
 	echo -e "${ss_link}"
 	echo -e "${ssr_link}"
 	echo -e " ${Green_font_prefix} 提示: ${Font_color_suffix}
- 在浏览器中，打开二维码链接，就可以看到二维码图片。
+ 二维码请用本地工具根据上方链接生成,勿把链接发给第三方网站。
  协议和混淆后面的[ _compatible ]，指的是 兼容原版协议/混淆。"
 	echo && echo "==================================================="
 }
 # 设置 配置信息
 Set_config_user(){
 	echo "请输入要设置的用户 用户名(请勿重复, 用于区分, 不支持中文、空格, 会报错 !)"
-	read -e -p "(默认: comebey):" ssr_user
-	[[ -z "${ssr_user}" ]] && ssr_user="comebey"
-	ssr_user=$(echo "${ssr_user}"|sed 's/ //g')
+	while true; do
+	read -e -p "(默认: user$(random_port)):" ssr_user
+	[[ -z "${ssr_user}" ]] && ssr_user="user$(random_port)"
+	if [[ "${ssr_user}" =~ ^[A-Za-z0-9_.-]{1,32}$ ]]; then break; else echo -e "${Error} 用户名仅支持字母/数字/._- ,长度1-32"; fi
+	done
 	echo && echo ${Separator_1} && echo -e "	用户名 : ${Green_font_prefix}${ssr_user}${Font_color_suffix}" && echo ${Separator_1} && echo
 }
 Set_config_port(){
 	while true
 	do
 	echo -e "请输入要设置的用户 端口(请勿重复, 用于区分)"
-	read -e -p "(默认: 5210):" ssr_port
-	[[ -z "$ssr_port" ]] && ssr_port="5210"
-	echo $((${ssr_port}+0)) &>/dev/null
-	if [[ $? == 0 ]]; then
+	default_port=$(random_port)
+	read -e -p "(默认随机: ${default_port}):" ssr_port
+	[[ -z "$ssr_port" ]] && ssr_port="${default_port}"
+	if is_number "${ssr_port}"; then
 		if [[ ${ssr_port} -ge 1 ]] && [[ ${ssr_port} -le 65535 ]]; then
 			echo && echo ${Separator_1} && echo -e "	端口 : ${Green_font_prefix}${ssr_port}${Font_color_suffix}" && echo ${Separator_1} && echo
 			break
@@ -401,8 +415,10 @@ Set_config_port(){
 }
 Set_config_password(){
 	echo "请输入要设置的用户 密码"
-	read -e -p "(默认: comebey):" ssr_password
-	[[ -z "${ssr_password}" ]] && ssr_password="comebey"
+	default_password=$(random_password)
+	read -e -p "(默认随机强密码: ${default_password}):" ssr_password
+	[[ -z "${ssr_password}" ]] && ssr_password="${default_password}"
+	if [[ ${#ssr_password} -lt 8 ]]; then echo -e "${Tip} 密码少于8位,建议使用默认随机强密码"; fi
 	echo && echo ${Separator_1} && echo -e "	密码 : ${Green_font_prefix}${ssr_password}${Font_color_suffix}" && echo ${Separator_1} && echo
 }
 Set_config_method(){
@@ -431,8 +447,8 @@ Set_config_method(){
  ${Green_font_prefix}15.${Font_color_suffix} chacha20
  ${Green_font_prefix}16.${Font_color_suffix} chacha20-ietf
  ${Tip} salsa20/chacha20-*系列加密方式，需要额外安装依赖 libsodium ，否则会无法启动ShadowsocksR !" && echo
-	read -e -p "(默认: 5. aes-128-ctr):" ssr_method
-	[[ -z "${ssr_method}" ]] && ssr_method="5"
+	read -e -p "(默认: 7. aes-256-ctr):" ssr_method
+	[[ -z "${ssr_method}" ]] && ssr_method="7"
 	if [[ ${ssr_method} == "1" ]]; then
 		ssr_method="none"
 	elif [[ ${ssr_method} == "2" ]]; then
@@ -466,8 +482,9 @@ Set_config_method(){
 	elif [[ ${ssr_method} == "16" ]]; then
 		ssr_method="chacha20-ietf"
 	else
-		ssr_method="aes-128-ctr"
+		ssr_method="aes-256-ctr"
 	fi
+	[[ "${ssr_method}" =~ ^(none|rc4|rc4-md5|rc4-md5-6)$ ]] && echo -e "${Tip} ${ssr_method} 为弱加密,仅建议 auth_chain 协议或兼容旧客户端时使用"
 	echo && echo ${Separator_1} && echo -e "	加密 : ${Green_font_prefix}${ssr_method}${Font_color_suffix}" && echo ${Separator_1} && echo
 }
 Set_config_protocol(){
@@ -518,8 +535,8 @@ Set_config_obfs(){
  ${Tip} 如果使用 ShadowsocksR 代理游戏，建议选择 混淆兼容原版或 plain 混淆，然后客户端选择 plain，否则会增加延迟 !
  另外, 如果你选择了 tls1.2_ticket_auth，那么客户端可以选择 tls1.2_ticket_fastauth，这样即能伪装又不会增加延迟 !
  如果你是在日本、美国等热门地区搭建，那么选择 plain 混淆可能被墙几率更低 !" && echo
-	read -e -p "(默认: 1. plain):" ssr_obfs
-	[[ -z "${ssr_obfs}" ]] && ssr_obfs="1"
+	read -e -p "(默认: 5. tls1.2_ticket_auth):" ssr_obfs
+	[[ -z "${ssr_obfs}" ]] && ssr_obfs="5"
 	if [[ ${ssr_obfs} == "1" ]]; then
 		ssr_obfs="plain"
 	elif [[ ${ssr_obfs} == "2" ]]; then
@@ -531,7 +548,7 @@ Set_config_obfs(){
 	elif [[ ${ssr_obfs} == "5" ]]; then
 		ssr_obfs="tls1.2_ticket_auth"
 	else
-		ssr_obfs="plain"
+		ssr_obfs="tls1.2_ticket_auth"
 	fi
 	echo && echo ${Separator_1} && echo -e "	混淆 : ${Green_font_prefix}${ssr_obfs}${Font_color_suffix}" && echo ${Separator_1} && echo
 	if [[ ${ssr_obfs} != "plain" ]]; then
@@ -548,8 +565,7 @@ Set_config_protocol_param(){
 	echo -e "${Tip} 设备数限制：每个端口同一时间能链接的客户端数量(多端口模式，每个端口都是独立计算)，建议最少 2个。"
 	read -e -p "(默认: 无限):" ssr_protocol_param
 	[[ -z "$ssr_protocol_param" ]] && ssr_protocol_param="" && echo && break
-	echo $((${ssr_protocol_param}+0)) &>/dev/null
-	if [[ $? == 0 ]]; then
+	if is_number "${ssr_protocol_param}"; then
 		if [[ ${ssr_protocol_param} -ge 1 ]] && [[ ${ssr_protocol_param} -le 9999 ]]; then
 			echo && echo ${Separator_1} && echo -e "	设备数限制 : ${Green_font_prefix}${ssr_protocol_param}${Font_color_suffix}" && echo ${Separator_1} && echo
 			break
@@ -568,8 +584,7 @@ Set_config_speed_limit_per_con(){
 	echo -e "${Tip} 单线程限速：每个端口 单线程的限速上限，多线程即无效。"
 	read -e -p "(默认: 无限):" ssr_speed_limit_per_con
 	[[ -z "$ssr_speed_limit_per_con" ]] && ssr_speed_limit_per_con=0 && echo && break
-	echo $((${ssr_speed_limit_per_con}+0)) &>/dev/null
-	if [[ $? == 0 ]]; then
+	if is_number "${ssr_speed_limit_per_con}"; then
 		if [[ ${ssr_speed_limit_per_con} -ge 1 ]] && [[ ${ssr_speed_limit_per_con} -le 131072 ]]; then
 			echo && echo ${Separator_1} && echo -e "	单线程限速 : ${Green_font_prefix}${ssr_speed_limit_per_con} KB/S${Font_color_suffix}" && echo ${Separator_1} && echo
 			break
@@ -589,8 +604,7 @@ Set_config_speed_limit_per_user(){
 	echo -e "${Tip} 端口总限速：每个端口 总速度 限速上限，单个端口整体限速。"
 	read -e -p "(默认: 无限):" ssr_speed_limit_per_user
 	[[ -z "$ssr_speed_limit_per_user" ]] && ssr_speed_limit_per_user=0 && echo && break
-	echo $((${ssr_speed_limit_per_user}+0)) &>/dev/null
-	if [[ $? == 0 ]]; then
+	if is_number "${ssr_speed_limit_per_user}"; then
 		if [[ ${ssr_speed_limit_per_user} -ge 1 ]] && [[ ${ssr_speed_limit_per_user} -le 131072 ]]; then
 			echo && echo ${Separator_1} && echo -e "	用户总限速 : ${Green_font_prefix}${ssr_speed_limit_per_user} KB/S${Font_color_suffix}" && echo ${Separator_1} && echo
 			break
@@ -609,8 +623,7 @@ Set_config_transfer(){
 	echo -e "请输入要设置的用户 可使用的总流量上限(单位: GB, 1-838868 GB)"
 	read -e -p "(默认: 无限):" ssr_transfer
 	[[ -z "$ssr_transfer" ]] && ssr_transfer="838868" && echo && break
-	echo $((${ssr_transfer}+0)) &>/dev/null
-	if [[ $? == 0 ]]; then
+	if is_number "${ssr_transfer}"; then
 		if [[ ${ssr_transfer} -ge 1 ]] && [[ ${ssr_transfer} -le 838868 ]]; then
 			echo && echo ${Separator_1} && echo -e "	用户总流量 : ${Green_font_prefix}${ssr_transfer} GB${Font_color_suffix}" && echo ${Separator_1} && echo
 			break
@@ -629,8 +642,11 @@ Set_config_forbid(){
 封禁多个端口格式: 23,465
 封禁  端口段格式: 233-266
 封禁多种格式端口: 25,465,233-666 (不带冒号:)"
-	read -e -p "(默认为空 不禁止访问任何端口):" ssr_forbid
-	[[ -z "${ssr_forbid}" ]] && ssr_forbid=""
+	while true; do
+	read -e -p "(默认为空; 建议禁止 25,465,587 防垃圾邮件):" ssr_forbid
+	[[ -z "${ssr_forbid}" ]] && ssr_forbid="" && break
+	if [[ "${ssr_forbid}" =~ ^[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$ ]]; then break; else echo -e "${Error} 格式错误,示例: 25,465,233-266"; fi
+	done
 	echo && echo ${Separator_1} && echo -e "	禁止的端口 : ${Green_font_prefix}${ssr_forbid}${Font_color_suffix}" && echo ${Separator_1} && echo
 }
 Set_config_enable(){
@@ -664,7 +680,7 @@ Set_config_enable(){
 	elif [[ "${enable}" == "0" ]]; then
 		echo -e "端口 [${ssr_port}] 的账号状态为：${Green_font_prefix}禁用${Font_color_suffix} , 是否切换为 ${Red_font_prefix}启用${Font_color_suffix} ?[Y/n]"
 		read -e -p "(默认: Y):" ssr_enable_yn
-		[[ -z "${ssr_enable_yn}" ]] && ssr_enable_yn = "y"
+		[[ -z "${ssr_enable_yn}" ]] && ssr_enable_yn="y"
 		if [[ "${ssr_enable_yn}" == [Yy] ]]; then
 			ssr_enable="1"
 		else
@@ -702,6 +718,7 @@ Set_user_api_server_pub_addr(){
 			ssr_server_pub_addr="${ip}"
 		fi
 	fi
+	if ! [[ "${ssr_server_pub_addr}" =~ ^[A-Za-z0-9._-]+$ ]]; then echo -e "${Error} IP或域名格式不正确 !" && exit 1; fi
 	echo && echo ${Separator_1} && echo -e "	IP或域名 : ${Green_font_prefix}${ssr_server_pub_addr}${Font_color_suffix}" && echo ${Separator_1} && echo
 }
 Set_config_all(){
@@ -824,43 +841,42 @@ Modify_config_all(){
 	Modify_config_forbid
 }
 Check_python(){
-	python_ver=`python -h`
-	if [[ -z ${python_ver} ]]; then
+	if ! command -v python >/dev/null 2>&1; then
 		echo -e "${Info} 没有安装Python，开始安装..."
 		if [[ ${release} == "centos" ]]; then
-			yum install -y python
+			yum install -y python || yum install -y python2
 		else
 			apt-get install -y python
 		fi
 	fi
 }
 Centos_yum(){
-	yum update
+	yum update -y
 	cat /etc/redhat-release |grep 7\..*|grep -i centos>/dev/null
 	if [[ $? = 0 ]]; then
-		yum install -y vim unzip crond net-tools
+		yum install -y vim unzip crond net-tools wget ca-certificates
 	else
-		yum install -y vim unzip crond
+		yum install -y vim unzip crond wget ca-certificates
 	fi
 }
 Debian_apt(){
 	apt-get update
 	cat /etc/issue |grep 9\..*>/dev/null
 	if [[ $? = 0 ]]; then
-		apt-get install -y vim unzip cron net-tools
+		apt-get install -y vim unzip cron net-tools wget ca-certificates
 	else
-		apt-get install -y vim unzip cron
+		apt-get install -y vim unzip cron wget ca-certificates
 	fi
 }
 # 下载 ShadowsocksR
 Download_SSR(){
 	cd "/usr/local"
-	wget -N --no-check-certificate "https://github.com/ToyoDAdoubiBackup/shadowsocksr/archive/manyuser.zip"
+	download_file "https://github.com/ToyoDAdoubiBackup/shadowsocksr/archive/manyuser.zip" "manyuser.zip" || { echo -e "${Error} ShadowsocksR服务端 下载失败 !" && exit 1; }
 	#git config --global http.sslVerify false
 	#env GIT_SSL_NO_VERIFY=true git clone -b manyuser https://github.com/ToyoDAdoubiBackup/shadowsocksr.git
 	#[[ ! -e ${ssr_folder} ]] && echo -e "${Error} ShadowsocksR服务端 下载失败 !" && exit 1
 	[[ ! -e "manyuser.zip" ]] && echo -e "${Error} ShadowsocksR服务端 压缩包 下载失败 !" && rm -rf manyuser.zip && exit 1
-	unzip "manyuser.zip"
+	unzip -o "manyuser.zip" >/dev/null || { echo -e "${Error} ShadowsocksR服务端 解压失败 !" && exit 1; }
 	[[ ! -e "/usr/local/shadowsocksr-manyuser/" ]] && echo -e "${Error} ShadowsocksR服务端 解压失败 !" && rm -rf manyuser.zip && exit 1
 	mv "/usr/local/shadowsocksr-manyuser/" "/usr/local/shadowsocksr/"
 	[[ ! -e "/usr/local/shadowsocksr/" ]] && echo -e "${Error} ShadowsocksR服务端 重命名失败 !" && rm -rf manyuser.zip && rm -rf "/usr/local/shadowsocksr-manyuser/" && exit 1
@@ -875,18 +891,17 @@ Download_SSR(){
 	Modify_user_api_server_pub_addr
 	#sed -i "s/SERVER_PUB_ADDR = '127.0.0.1'/SERVER_PUB_ADDR = '${ip}'/" ${config_user_api_file}
 	sed -i 's/ \/\/ only works under multi-user mode//g' "${config_user_file}"
-	echo -e "${Info} ShadowsocksR服务端 下载完成 !"
+	chmod 600 "${config_user_mudb_file}" 2>/dev/null; chmod 600 "${config_user_file}" "${config_user_api_file}" 2>/dev/null; echo -e "${Info} ShadowsocksR服务端 下载完成 !"
 }
 Service_SSR(){
 	if [[ ${release} = "centos" ]]; then
-		if ! wget --no-check-certificate https://raw.githubusercontent.com/ToyoDAdoubi/doubi/master/service/ssrmu_centos -O /etc/init.d/ssrmu; then
+		if ! download_file https://raw.githubusercontent.com/ToyoDAdoubi/doubi/master/service/ssrmu_centos /etc/init.d/ssrmu; then
 			echo -e "${Error} ShadowsocksR服务 管理脚本下载失败 !" && exit 1
 		fi
 		chmod +x /etc/init.d/ssrmu
-		chkconfig --add ssrmu
-		chkconfig ssrmu on
+		chkconfig --add ssrmu 2>/dev/null; chkconfig ssrmu on 2>/dev/null; systemctl daemon-reload 2>/dev/null || true
 	else
-		if ! wget --no-check-certificate https://raw.githubusercontent.com/ToyoDAdoubi/doubi/master/service/ssrmu_debian -O /etc/init.d/ssrmu; then
+		if ! download_file https://raw.githubusercontent.com/ToyoDAdoubi/doubi/master/service/ssrmu_debian /etc/init.d/ssrmu; then
 			echo -e "${Error} ShadowsocksR服务 管理脚本下载失败 !" && exit 1
 		fi
 		chmod +x /etc/init.d/ssrmu
@@ -900,10 +915,10 @@ JQ_install(){
 		cd "${ssr_folder}"
 		if [[ ${bit} = "x86_64" ]]; then
 			mv "jq-linux64" "jq"
-			#wget --no-check-certificate "https://github.com/stedolan/jq/releases/download/jq-1.5/jq-linux64" -O ${jq_file}
+			#wget "https://github.com/stedolan/jq/releases/download/jq-1.5/jq-linux64" -O ${jq_file}
 		else
 			mv "jq-linux32" "jq"
-			#wget --no-check-certificate "https://github.com/stedolan/jq/releases/download/jq-1.5/jq-linux32" -O ${jq_file}
+			#wget "https://github.com/stedolan/jq/releases/download/jq-1.5/jq-linux32" -O ${jq_file}
 		fi
 		[[ ! -e ${jq_file} ]] && echo -e "${Error} JQ解析器 重命名失败，请检查 !" && exit 1
 		chmod +x ${jq_file}
@@ -923,11 +938,11 @@ Installation_dependency(){
 	Check_python
 	#echo "nameserver 8.8.8.8" > /etc/resolv.conf
 	#echo "nameserver 8.8.4.4" >> /etc/resolv.conf
-	\cp -f /usr/share/zoneinfo/Asia/Shanghai /etc/localtime
+	[[ -e /usr/share/zoneinfo/Asia/Shanghai ]] && \cp -f /usr/share/zoneinfo/Asia/Shanghai /etc/localtime
 	if [[ ${release} == "centos" ]]; then
-		/etc/init.d/crond restart
+		/etc/init.d/crond restart 2>/dev/null || service crond restart 2>/dev/null || systemctl restart crond 2>/dev/null || true
 	else
-		/etc/init.d/cron restart
+		/etc/init.d/cron restart 2>/dev/null || service cron restart 2>/dev/null || true
 	fi
 }
 Install_SSR(){
@@ -982,7 +997,7 @@ Uninstall_SSR(){
 			done
 			Save_iptables
 		fi
-		if [[ ! -z $(crontab -l | grep "ssrmu.sh") ]]; then
+		if crontab -l 2>/dev/null | grep -qE "(ssrmu.sh|${script_name})"; then
 			crontab_monitor_ssr_cron_stop
 			Clear_transfer_all_cron_stop
 		fi
@@ -998,10 +1013,8 @@ Uninstall_SSR(){
 	fi
 }
 Check_Libsodium_ver(){
-	echo -e "${Info} 开始获取 libsodium 最新版本..."
-	Libsodiumr_ver=$(wget -qO- "https://github.com/jedisct1/libsodium/tags"|grep "/jedisct1/libsodium/releases/tag/"|head -1|sed -r 's/.*tag\/(.+)\">.*/\1/')
-	[[ -z ${Libsodiumr_ver} ]] && Libsodiumr_ver=${Libsodiumr_ver_backup}
-	echo -e "${Info} libsodium 最新版本为 ${Green_font_prefix}${Libsodiumr_ver}${Font_color_suffix} !"
+	Libsodiumr_ver="${Libsodiumr_ver_backup}"
+	echo -e "${Info} libsodium 固定版本为 ${Green_font_prefix}${Libsodiumr_ver}${Font_color_suffix} (兼容CentOS7编译) !"
 }
 Install_Libsodium(){
 	if [[ -e ${Libsodiumr_file} ]]; then
@@ -1016,26 +1029,26 @@ Install_Libsodium(){
 	fi
 	Check_Libsodium_ver
 	if [[ ${release} == "centos" ]]; then
-		yum update
+		yum update -y
 		echo -e "${Info} 安装依赖..."
 		yum -y groupinstall "Development Tools"
 		echo -e "${Info} 下载..."
-		wget  --no-check-certificate -N "https://github.com/jedisct1/libsodium/releases/download/${Libsodiumr_ver}/libsodium-${Libsodiumr_ver}.tar.gz"
+		download_file "https://github.com/jedisct1/libsodium/releases/download/${Libsodiumr_ver}-RELEASE/libsodium-${Libsodiumr_ver}.tar.gz" "libsodium-${Libsodiumr_ver}.tar.gz" || { echo -e "${Error} libsodium 下载失败 !" && exit 1; }
 		echo -e "${Info} 解压..."
-		tar -xzf libsodium-${Libsodiumr_ver}.tar.gz && cd libsodium-${Libsodiumr_ver}
+		tar -xzf libsodium-${Libsodiumr_ver}.tar.gz && cd libsodium-${Libsodiumr_ver} || { echo -e "${Error} libsodium 解压失败 !" && exit 1; }
 		echo -e "${Info} 编译安装..."
-		./configure --disable-maintainer-mode && make -j2 && make install
+		./configure --disable-maintainer-mode && make -j"$(nproc 2>/dev/null || echo 2)" && make install || { echo -e "${Error} libsodium 编译失败 !" && exit 1; }
 		echo /usr/local/lib > /etc/ld.so.conf.d/usr_local_lib.conf
 	else
 		apt-get update
 		echo -e "${Info} 安装依赖..."
 		apt-get install -y build-essential
 		echo -e "${Info} 下载..."
-		wget  --no-check-certificate -N "https://github.com/jedisct1/libsodium/releases/download/${Libsodiumr_ver}/libsodium-${Libsodiumr_ver}.tar.gz"
+		download_file "https://github.com/jedisct1/libsodium/releases/download/${Libsodiumr_ver}-RELEASE/libsodium-${Libsodiumr_ver}.tar.gz" "libsodium-${Libsodiumr_ver}.tar.gz" || { echo -e "${Error} libsodium 下载失败 !" && exit 1; }
 		echo -e "${Info} 解压..."
-		tar -xzf libsodium-${Libsodiumr_ver}.tar.gz && cd libsodium-${Libsodiumr_ver}
+		tar -xzf libsodium-${Libsodiumr_ver}.tar.gz && cd libsodium-${Libsodiumr_ver} || { echo -e "${Error} libsodium 解压失败 !" && exit 1; }
 		echo -e "${Info} 编译安装..."
-		./configure --disable-maintainer-mode && make -j2 && make install
+		./configure --disable-maintainer-mode && make -j"$(nproc 2>/dev/null || echo 2)" && make install || { echo -e "${Error} libsodium 编译失败 !" && exit 1; }
 	fi
 	ldconfig
 	cd .. && rm -rf libsodium-${Libsodiumr_ver}.tar.gz && rm -rf libsodium-${Libsodiumr_ver}
@@ -1136,7 +1149,7 @@ get_IP_address(){
 		do
 			IP=`echo "${user_IP_1}" |sed -n "$integer_1"p`
 			#echo "IP=${IP}"
-			IP_address=`wget -qO- -t1 -T2 http://freeapi.ipip.net/${IP}|sed 's/\"//g;s/,//g;s/\[//g;s/\]//g'`
+			IP_address=`wget -qO- -t1 -T2 https://freeapi.ipip.net/${IP}|sed 's/\"//g;s/,//g;s/\[//g;s/\]//g'`
 			#echo "IP_address=${IP_address}"
 			user_IP="${user_IP}\n${IP}(${IP_address})"
 			#echo "user_IP=${user_IP}"
@@ -1393,12 +1406,12 @@ Clear_transfer_all(){
 	echo -e "${Info} 所有用户流量清零完毕 !"
 }
 Clear_transfer_all_cron_start(){
-	crontab -l > "$file/crontab.bak"
-	sed -i "/ssrmu.sh/d" "$file/crontab.bak"
-	echo -e "\n${Crontab_time} /bin/bash $file/ssrmu.sh clearall" >> "$file/crontab.bak"
+	crontab -l > "$file/crontab.bak" 2>/dev/null || true
+	sed -i "/ssrmu.sh/d;/${script_name}/d" "$file/crontab.bak"
+	echo -e "\n${Crontab_time} /bin/bash $file/${script_name} clearall" >> "$file/crontab.bak"
 	crontab "$file/crontab.bak"
 	rm -r "$file/crontab.bak"
-	cron_config=$(crontab -l | grep "hasan.sh")
+	cron_config=$(crontab -l | grep "${script_name} clearall")
 	if [[ -z ${cron_config} ]]; then
 		echo -e "${Error} 定时所有用户流量清零启动失败 !" && exit 1
 	else
@@ -1406,11 +1419,11 @@ Clear_transfer_all_cron_start(){
 	fi
 }
 Clear_transfer_all_cron_stop(){
-	crontab -l > "$file/crontab.bak"
-	sed -i "/ssrmu.sh/d" "$file/crontab.bak"
+	crontab -l > "$file/crontab.bak" 2>/dev/null || true
+	sed -i "/ssrmu.sh/d;/${script_name}/d" "$file/crontab.bak"
 	crontab "$file/crontab.bak"
 	rm -r "$file/crontab.bak"
-	cron_config=$(crontab -l | grep "hasan.sh")
+	cron_config=$(crontab -l | grep "${script_name} clearall")
 	if [[ ! -z ${cron_config} ]]; then
 		echo -e "${Error} 定时所有用户流量清零停止失败 !" && exit 1
 	else
@@ -1498,7 +1511,7 @@ Configure_Server_Speeder(){
 Install_ServerSpeeder(){
 	[[ -e ${Server_Speeder_file} ]] && echo -e "${Error} 锐速(Server Speeder) 已安装 !" && exit 1
 	#借用91yun.rog的开心版锐速
-	wget --no-check-certificate -qO /tmp/serverspeeder.sh https://raw.githubusercontent.com/91yun/serverspeeder/master/serverspeeder.sh
+	wget -qO /tmp/serverspeeder.sh https://raw.githubusercontent.com/91yun/serverspeeder/master/serverspeeder.sh
 	[[ ! -e "/tmp/serverspeeder.sh" ]] && echo -e "${Error} 锐速安装脚本下载失败 !" && exit 1
 	bash /tmp/serverspeeder.sh
 	sleep 2s
@@ -1507,7 +1520,7 @@ Install_ServerSpeeder(){
 		rm -rf /tmp/serverspeeder.sh
 		rm -rf /tmp/91yunserverspeeder
 		rm -rf /tmp/91yunserverspeeder.tar.gz
-		echo -e "${Info} 锐速(Server Speeder) 安装完成 !" && exit 1
+		echo -e "${Info} 锐速(Server Speeder) 安装完成 !" && exit 0
 	else
 		echo -e "${Error} 锐速(Server Speeder) 安装失败 !" && exit 1
 	fi
@@ -1560,26 +1573,16 @@ Configure_LotServer(){
 	fi
 }
 Install_LotServer(){
-	[[ -e ${LotServer_file} ]] && echo -e "${Error} LotServer 已安装 !" && exit 1
-	#Github: https://github.com/0oVicero0/serverSpeeder_Install
-	wget --no-check-certificate -qO /tmp/appex.sh "https://raw.githubusercontent.com/0oVicero0/serverSpeeder_Install/master/appex.sh"
-	[[ ! -e "/tmp/appex.sh" ]] && echo -e "${Error} LotServer 安装脚本下载失败 !" && exit 1
-	bash /tmp/appex.sh 'install'
-	sleep 2s
-	PID=`ps -ef |grep -v grep |grep "appex" |awk '{print $2}'`
-	if [[ ! -z ${PID} ]]; then
-		echo -e "${Info} LotServer 安装完成 !" && exit 1
-	else
-		echo -e "${Error} LotServer 安装失败 !" && exit 1
-	fi
+	echo -e "${Error} LotServer 上游安装源已失效(appex.sh 返回404)，已禁用此功能。建议改用 BBR。"
+	exit 1
 }
 Uninstall_LotServer(){
 	echo "确定要卸载 LotServer？[y/N]" && echo
 	read -e -p "(默认: n):" unyn
 	[[ -z ${unyn} ]] && echo && echo "已取消..." && exit 1
 	if [[ ${unyn} == [Yy] ]]; then
-		wget --no-check-certificate -qO /tmp/appex.sh "https://raw.githubusercontent.com/0oVicero0/serverSpeeder_Install/master/appex.sh" && bash /tmp/appex.sh 'uninstall'
-		echo && echo "LotServer 卸载完成 !" && echo
+		if [[ -e /appex/bin/serverSpeeder.sh ]]; then /appex/bin/serverSpeeder.sh uninstall -f 2>/dev/null || true; fi
+		echo && echo "LotServer 卸载完成(本地) !" && echo
 	fi
 }
 # BBR
@@ -1665,12 +1668,12 @@ Other_functions(){
 }
 # 封禁 BT PT SPAM
 BanBTPTSPAM(){
-	wget -N --no-check-certificate https://raw.githubusercontent.com/ToyoDAdoubi/doubi/master/ban_iptables.sh && chmod +x ban_iptables.sh && bash ban_iptables.sh banall
+	download_file https://raw.githubusercontent.com/ToyoDAdoubi/doubi/master/ban_iptables.sh ban_iptables.sh && chmod +x ban_iptables.sh && bash ban_iptables.sh banall || echo -e "${Error} ban_iptables 下载/执行失败 !"
 	rm -rf ban_iptables.sh
 }
 # 解封 BT PT SPAM
 UnBanBTPTSPAM(){
-	wget -N --no-check-certificate https://raw.githubusercontent.com/ToyoDAdoubi/doubi/master/ban_iptables.sh && chmod +x ban_iptables.sh && bash ban_iptables.sh unbanall
+	download_file https://raw.githubusercontent.com/ToyoDAdoubi/doubi/master/ban_iptables.sh ban_iptables.sh && chmod +x ban_iptables.sh && bash ban_iptables.sh unbanall || echo -e "${Error} ban_iptables 下载/执行失败 !"
 	rm -rf ban_iptables.sh
 }
 Set_config_connect_verbose_info(){
@@ -1705,7 +1708,7 @@ Set_config_connect_verbose_info(){
 }
 Set_crontab_monitor_ssr(){
 	SSR_installation_status
-	crontab_monitor_ssr_status=$(crontab -l|grep "ssrmu.sh monitor")
+	crontab_monitor_ssr_status=$(crontab -l|grep -E "(ssrmu.sh|${script_name}) monitor")
 	if [[ -z "${crontab_monitor_ssr_status}" ]]; then
 		echo && echo -e "当前监控模式: ${Green_font_prefix}未开启${Font_color_suffix}" && echo
 		echo -e "确定要开启为 ${Green_font_prefix}ShadowsocksR服务端运行状态监控${Font_color_suffix} 功能吗？(当进程关闭则自动启动SSR服务端)[Y/n]"
@@ -1739,19 +1742,19 @@ crontab_monitor_ssr(){
 		if [[ -z ${PID} ]]; then
 			echo -e "${Error} [$(date "+%Y-%m-%d %H:%M:%S %u %Z")] ShadowsocksR服务端 启动失败..." | tee -a ${ssr_log_file} && exit 1
 		else
-			echo -e "${Info} [$(date "+%Y-%m-%d %H:%M:%S %u %Z")] ShadowsocksR服务端 启动成功..." | tee -a ${ssr_log_file} && exit 1
+			echo -e "${Info} [$(date "+%Y-%m-%d %H:%M:%S %u %Z")] ShadowsocksR服务端 启动成功..." | tee -a ${ssr_log_file} && exit 0
 		fi
 	else
-		echo -e "${Info} [$(date "+%Y-%m-%d %H:%M:%S %u %Z")] ShadowsocksR服务端 进程运行正常..." exit 0
+		echo -e "${Info} [$(date "+%Y-%m-%d %H:%M:%S %u %Z")] ShadowsocksR服务端 进程运行正常..." && exit 0
 	fi
 }
 crontab_monitor_ssr_cron_start(){
-	crontab -l > "$file/crontab.bak"
-	sed -i "/ssrmu.sh monitor/d" "$file/crontab.bak"
-	echo -e "\n* * * * * /bin/bash $file/ssrmu.sh monitor" >> "$file/crontab.bak"
+	crontab -l > "$file/crontab.bak" 2>/dev/null || true
+	sed -i "/ssrmu.sh monitor/d;/${script_name} monitor/d" "$file/crontab.bak"
+	echo -e "\n* * * * * /bin/bash $file/${script_name} monitor" >> "$file/crontab.bak"
 	crontab "$file/crontab.bak"
 	rm -r "$file/crontab.bak"
-	cron_config=$(crontab -l | grep "ssrmu.sh monitor")
+	cron_config=$(crontab -l | grep "${script_name} monitor")
 	if [[ -z ${cron_config} ]]; then
 		echo -e "${Error} ShadowsocksR服务端运行状态监控功能 启动失败 !" && exit 1
 	else
@@ -1759,11 +1762,11 @@ crontab_monitor_ssr_cron_start(){
 	fi
 }
 crontab_monitor_ssr_cron_stop(){
-	crontab -l > "$file/crontab.bak"
-	sed -i "/ssrmu.sh monitor/d" "$file/crontab.bak"
+	crontab -l > "$file/crontab.bak" 2>/dev/null || true
+	sed -i "/ssrmu.sh monitor/d;/${script_name} monitor/d" "$file/crontab.bak"
 	crontab "$file/crontab.bak"
 	rm -r "$file/crontab.bak"
-	cron_config=$(crontab -l | grep "hasan.sh monitor")
+	cron_config=$(crontab -l | grep "${script_name} monitor")
 	if [[ ! -z ${cron_config} ]]; then
 		echo -e "${Error} ShadowsocksR服务端运行状态监控功能 停止失败 !" && exit 1
 	else
@@ -1771,15 +1774,16 @@ crontab_monitor_ssr_cron_stop(){
 	fi
 }
 Update_Shell(){
-	sh_new_ver=$(wget --no-check-certificate -qO- -t1 -T3 "https://raw.githubusercontent.com/ToyoDAdoubi/doubi/master/ssrmu.sh"|grep 'sh_ver="'|awk -F "=" '{print $NF}'|sed 's/\"//g'|head -1) && sh_new_type="github"
-	[[ -z ${sh_new_ver} ]] && echo -e "${Error} 无法链接到 Github !" && exit 0
-	if [[ -e "/etc/init.d/hasan" ]]; then
-		rm -rf /etc/init.d/hasan
-		Service_SSR
+	echo -e "${Info} 从自有仓库更新脚本(保留优化版)..."
+	cd "${file}" || exit 1
+	cp -f "${script_name}" "${script_name}.bak.$(date +%Y%m%d%H%M%S)" 2>/dev/null
+	if download_file "https://raw.githubusercontent.com/ssrpanel28-lang/-ssr2026/main/hasan.sh" "hasan.sh.new" && bash -n "hasan.sh.new"; then
+		mv -f "hasan.sh.new" "${script_name}" && chmod +x "${script_name}"
+		echo -e "${Info} 脚本更新完成,请重新运行 bash ${script_name}"
+	else
+		rm -f "hasan.sh.new"; echo -e "${Error} 脚本更新失败,已保留原脚本 !"
 	fi
-	cd "${file}"
-	wget -N --no-check-certificate "https://raw.githubusercontent.com/ToyoDAdoubi/doubi/master/ssrmu.sh" && chmod +x ssrmu.sh
-	echo -e "脚本已更新为最新版本[ ${sh_new_ver} ] !(注意：因为更新方式为直接覆盖当前运行的脚本，所以可能下面会提示一些报错，无视即可)" && exit 0
+	exit 0
 }
 # 显示 菜单状态
 menu_status(){
