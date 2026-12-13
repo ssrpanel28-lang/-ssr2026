@@ -12,7 +12,7 @@ export PATH
 #	                                                                                       #
 #==============================================================================================#
 
-sh_ver="1.0.27-opt"
+sh_ver="1.1.0"
 filepath=$(cd "$(dirname "$0")"; pwd)
 file=$(echo -e "${filepath}"|awk -F "$0" '{print $1}')
 ssr_folder="/usr/local/shadowsocksr"
